@@ -7,6 +7,7 @@
 <meta name="description" content="Which stocks are worth a look today, in plain words.">
 <meta name="theme-color" content="#ffffff">
 <script>
+history.scrollRestoration = 'manual'; /* a reload starts at the top */
 /* the saved look, before anything is drawn */
 try { const l = { mode: 'auto', tone: 'plain', accent: 'blue', ...JSON.parse(localStorage.look || '{}') }, d = document.documentElement.dataset; d.mode = l.mode === 'auto' ? matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' : l.mode; d.tone = l.tone; d.accent = l.accent; } catch {}
 </script>
