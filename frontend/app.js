@@ -426,5 +426,5 @@ addEventListener('hashchange', () => { if (location.hash === '#dashboard') view(
   await Globe.init(); Scroll.jobs.push(Deck, Words, Lift, Links); Scroll.init();
   const q = new URLSearchParams(location.search).get('report'); await go(S.index.some(r => r.date === q) ? q : S.index[0].date, true);
   Dash.init(); const dash = location.hash === '#dashboard';
-  if (!dash) history.replaceState(null, '', location.pathname + location.search); view(dash ? 'dashboard' : 'home', true); document.body.classList.add('ready');
+  view(dash ? 'dashboard' : 'home', true); document.body.classList.add('ready');
 })();
