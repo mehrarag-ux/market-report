@@ -243,10 +243,10 @@ def render_idea(i):
         f'{esc(i["why"])}{risk}<br><strong>Sell below {money(i["exit"])}</strong>{esc(target)}{report}.</td></tr></table>')
 
 
-def render_stocks(rows):
+def render_stocks(rows, head="Stock"):
     order = {"KEEP": 0, "WATCH": 1, "DROP": 2}
     rows  = sorted(rows, key=lambda r: (order[r["verdict"]], -(r["m6"] or 0)))
-    return table(["Stock", "Close", "Day", "6 months", ""],
+    return table([head, "Close", "Day", "6 months", ""],
                  [[f"<strong>{esc(r['ticker'])}</strong>" + (small(esc(r["name"])) if r["name"] != r["ticker"] else ""), money(r["price"]), span(r["day"]), span(r["m6"]), badge(r["verdict"])]
                   for r in rows])
 
@@ -256,12 +256,14 @@ def render_email(data):
     checks = ("Market warning signs: all clear." if not hot else "Market warning signs: " + "; ".join(
         f'{esc(s["name"])} <strong style="color:{FLAG[s["status"]][1]}">{esc(s["meaning"].split(" - ")[0])}</strong>' for s in hot) + ".")
     ideas  = "".join(map(render_idea, data["ideas"])) or f"<p {SUB}>No stock passes every test today.</p>"
+    metals = [{"ticker": t, **m} for t, m in data["everyone"].items() if m["sector"] == "Metals"]
     parts  = [
         render_hero(data),
         f'<p style="margin:26px 0 8px;font-size:19px;line-height:1.45;color:{INK}">{esc(data["why"])}</p>' if data["why"] else "",
         f'<p style="margin:18px 0 0;font-size:15px;line-height:1.5;color:{INK2}">{checks}</p>',
         section("Buy ideas, 12 months at most", ideas),
         section("Your stocks", f'<p {SUB}>Keep: rising and ahead of the S&amp;P 500 over six months. Consider selling: neither.</p>' + render_stocks(data["stocks"])),
+        section("Metals", f'<p {SUB}>Funds that follow the price of each metal. Same rule as your stocks.</p>' + render_stocks(metals, "Fund")) if metals else "",
         section("How past calls did", f'<p {SUB}>{esc(record_line(data["record"]))}</p>') if data["record"] else "",
         f'<p style="margin:44px 0 0;font-size:13px;line-height:1.5;color:{INK2}">Prices and analyst targets come from Yahoo. '
         f'Ideas are ranked by a fixed rule, and the notes are written by AI. This is not financial advice. You can lose money.</p>',

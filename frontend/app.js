@@ -231,14 +231,19 @@ function market(v, i) {
   return `<section id="market">${head('The market today.')}${v.why ? scrub(v.why) : ''}<div class="bento">${T.join('')}</div></section>`;
 }
 
-const GROUPS = [['DROP', 'Consider selling', 'Falling, and doing worse than the market.'], ['WATCH', 'Watch', 'A mixed picture, or too new to judge.'], ['KEEP', 'Keep', 'Going up, and doing better than the market.'], [undefined, 'On the list', '']];
+const GROUPS = [['DROP', 'Consider selling', 'Falling, and doing worse than the market.'], ['WATCH', 'Watch', 'A mixed picture, or too new to judge.'], ['KEEP', 'Keep', 'Going up, and doing better than the market.']];
 export const CALL = { KEEP: 'Keep', WATCH: 'Watch', DROP: 'Consider selling' };
+export const metals = v => Object.entries(v.everyone || {}).filter(([, e]) => e.sector === 'Metals').map(([ticker, e]) => ({ ticker, ...e }));
+/* one card, one row for each answer. The reason for each stock is a press away */
 function stocks(v) {
-  if (!v.stocks.length) return ''; const by = 'm6', say = 'in 6 months';
-  const G = GROUPS.map(([k, t, s]) => [k, t, s, v.stocks.filter(x => x.verdict === k).sort((a, b) => k === 'DROP' ? a[by] - b[by] : (b[by] ?? -999) - (a[by] ?? -999))]).filter(g => g[3].length);
+  if (!v.stocks.length) return '';
+  const G = GROUPS.map(([k, t, s]) => [k, t, s, v.stocks.filter(x => x.verdict === k).sort((a, b) => k === 'DROP' ? a.m6 - b.m6 : (b.m6 ?? -999) - (a.m6 ?? -999))]).filter(g => g[3].length), M = metals(v);
+  const say = G.map(g => `${g[3].length} to ${g[0] === 'DROP' ? 'consider selling' : g[1].toLowerCase()}`).join(', ').replace(/^./, c => c.toUpperCase());
+  if (M.length) { const by = GROUPS.map(([k, t]) => [t, M.filter(x => x.verdict === k).map(x => x.name.toLowerCase())]).filter(x => x[1].length); G.push(['', 'Metals', by.length === 1 ? `${by[0][0]}${M.length > 1 ? ', all of them' : ''}.` : by.map(([t, n]) => `${t}: ${n.join(', ')}.`).join(' '), M]); }
   S.list = G.flatMap(g => g[3].map(x => x.ticker));
-  return `<section id="stocks" class="gray">${head('Your stocks.', G.map(g => `${g[3].length} to ${g[0] === 'DROP' ? 'consider selling' : g[1].toLowerCase()}`).join(', ').replace(/^./, c => c.toUpperCase()) + '.')}
-    <div class="cols">${G.map(([k, t, s, rows]) => `<div class="group ${k || ''}"><h3>${t}</h3><p>${s}</p><ul>${rows.map(x => `<li><button type="button" class="row" data-t="${esc(x.ticker)}">${icon(x.ticker)}<span class="tx"><b>${esc(x.name)}</b><span>${esc(x.advice || x.news || '')}</span></span><span class="ch ${tone(x[by])}"><b>${signed(x[by])}</b><span>${say}</span></span></button></li>`).join('')}</ul></div>`).join('')}</div></section>`;
+  return `<section id="stocks" class="gray">${head('Your stocks.', `${say}. The number is how far each price moved in 6 months.`)}
+    <div class="shelf">${G.map(([k, t, s, rows]) => `<div class="group"><div><h3 class="call ${k}">${t}</h3><p>${s}</p></div><ul>${rows.map(x => `<li><button type="button" class="row" data-t="${esc(x.ticker)}">${icon(x.ticker)}<span><b>${esc(x.name)}</b><span class="${tone(x.m6)}">${signed(x.m6)}</span></span></button></li>`).join('')}</ul></div>`).join('')}</div>
+    <p class="tiny">Open any of them to see why.</p></section>`;
 }
 
 /* Every past pick starts on the line. Winners rise and losers sink, to scale */
@@ -294,7 +299,7 @@ export const Sheet = {
   fill(t) {
     this.t = t; const d = $('#sheet'), i = sessionOf(S.date), x = find(t) || {}, price = x.price ?? at(t, i), ix = S.view.ideas.some(y => y.ticker === t), nx = !ix && S.view.next?.some(y => y.ticker === t), k = this.list.indexOf(t);
     const f = [x.target && [`${x.analysts} analysts expect`, `${money(x.target)} <small class="${tone(x.upside)}">${signed(x.upside)}</small>`], x.exit && ['Sell if it falls to', `${money(x.exit)} <small class="down">${signed((x.exit / price - 1) * 100)}</small>`], ['Last month', x.m1 ?? chg(t, i, 21)], ['Last 6 months', x.m6 ?? chg(t, i, 126)], ['Last year', x.y1], x.pe && ['Price to profit', `${x.pe.toFixed(0)} times`], x.earnings && ['Next results', `${x.earnings_estimated ? '<small>around</small> ' : ''}${day(x.earnings, { month: 'short', day: 'numeric' })}`]].filter(a => a && a[1] != null);
-    const words = ix || nx ? [['Why buy it', x.why], ['What could go wrong', x.risk]] : [['What to do', x.advice], ['In the news', x.news]];
+    const words = ix || nx ? [['Why buy it', x.why], ['What could go wrong', x.risk]] : [['What this is', x.sector === 'Metals' && `A fund that follows the price of ${x.name.toLowerCase()}. You buy and sell it like a stock. Its price is for one share, not for the metal itself.`], [x.advice ? 'What to do' : 'Why', x.advice || GROUPS.find(g => g[0] === x.verdict)?.[2]], ['In the news', x.news]];
     const o = Own.all[t] || {}, amt = ix && x.exit ? Own.amount(x) : null, q = quote(t);
     $('#sheetIn').innerHTML = `<div class="bar"><div class="who">${icon(t, 'lg')}<div><h2 id="sheetTitle">${esc(nameOf(t))}</h2><p>${esc(x.does || t)}</p></div></div><div class="go">${k < 0 ? '' : '<button class="ib" type="button" data-step="-1" aria-label="Previous stock"><svg viewBox="0 0 20 20"><path d="M12 4l-6 6 6 6"/></svg></button><button class="ib" type="button" data-step="1" aria-label="Next stock"><svg viewBox="0 0 20 20"><path d="M8 4l6 6-6 6"/></svg></button>'}<button class="ib" type="button" data-close aria-label="Close"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button></div></div>
       <div class="duo"><div class="lft"><div class="px"><p><b>${money(price)}</b> <span>on ${day(S.series.dates[lastTrade(t, i) ?? i], DAY)}</span><span id="now"></span></p>

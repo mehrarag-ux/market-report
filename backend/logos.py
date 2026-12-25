@@ -10,9 +10,9 @@ import colorsys, io, json, os
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
-from config import BASE_DIR, SECTOR_OF, WATCHLIST
+from config import BASE_DIR, METALS, SECTOR_OF, WATCHLIST
 from data import fundamentals_for
 
 OUT, CELL, COLS = os.path.join(BASE_DIR, "..", "frontend", "logos"), 112, 14
@@ -27,6 +27,17 @@ def fetch(t):
     flat = Image.new("RGBA", img.size, "white")
     flat.alpha_composite(img)
     return t, flat.convert("RGB")
+
+
+# Funds have no logo of their own, so each metal gets its colour and its chemical symbol
+METAL_ART = {"GLD": ("Au", "#d9a520"), "SLV": ("Ag", "#a3aab2"), "PPLT": ("Pt", "#74808d"), "PALL": ("Pd", "#a08f7c"), "CPER": ("Cu", "#b8683a")}
+
+
+def metal_tile(symbol, colour):
+    img = Image.new("RGB", (320, 320), colour)
+    img.paste("white", mask=Image.linear_gradient("L").rotate(180).resize((320, 320)).point(lambda v: v // 4))
+    ImageDraw.Draw(img).text((160, 160), symbol, fill="white", anchor="mm", font=ImageFont.truetype("Arial Bold", 150))
+    return img
 
 
 def main_colour(img):
@@ -47,10 +58,12 @@ if __name__ == "__main__":
     for n, (t, img) in enumerate(got.items()):
         img.resize((320, 320), Image.LANCZOS).save(os.path.join(OUT, f"{t}.webp"), quality=82)
         wall.paste(img.resize((CELL, CELL), Image.LANCZOS), (n % COLS * CELL, n // COLS * CELL))
+    for t, art in METAL_ART.items():
+        metal_tile(*art).save(os.path.join(OUT, f"{t}.webp"), quality=82)
     todo = sorted({*SECTOR_OF, *WATCHLIST})
     with ThreadPoolExecutor(4) as ex:
-        names = {t: WATCHLIST.get(t) or f.get("name", t) for t, f in zip(todo, ex.map(fundamentals_for, todo))}
+        names = {**METALS, **{t: WATCHLIST.get(t) or f.get("name", t) for t, f in zip(todo, ex.map(fundamentals_for, todo))}}
     wall.save(os.path.join(OUT, "wall.webp"), quality=80)
     with open(os.path.join(OUT, "logos.json"), "w") as f:
-        json.dump({"cell": CELL, "cols": COLS, "order": list(got), "colours": {t: main_colour(i) for t, i in got.items()}, "names": names}, f)
+        json.dump({"cell": CELL, "cols": COLS, "order": list(got), "colours": {**{t: main_colour(i) for t, i in got.items()}, **{t: c for t, (_, c) in METAL_ART.items()}}, "names": names}, f)
     print(len(got), "logos")

@@ -12,6 +12,7 @@ px = pd.DataFrame({
 data.WATCHLIST = {"AVGO": "a", "NVDA": "b", "SPCX": "new"}
 targets = {"TGT": 0.9, "KO": 1.2}
 data.fundamentals_for = lambda t: {"target": float(px[t].iloc[-1]) * targets.get(t, 1.3)} if t in px else {}
+px["GLD"] = px["NVDA"]
 px["SPCX"] = px["AVGO"].where(np.arange(300) > 200)
 
 v = {r["ticker"]: r["verdict"] for r in data.review(px)}
@@ -40,6 +41,8 @@ news = [{"about": "TGT", "headline": "Target sales rise 5.6%", "summary": "", "u
 facts = {"indices": {}, "stocks": [], "ideas": [{"ticker": "TGT", "pe": 17}, {"ticker": "KO"}]}
 many = data.everyone(px)
 assert many["AVGO"]["verdict"] == "KEEP" and many["NVDA"]["verdict"] == "DROP" and many["TGT"]["price"] > 0
+assert many["GLD"]["name"] == "Gold" and many["GLD"]["sector"] == "Metals" and many["GLD"]["verdict"] == "DROP"
+assert not any(i["ticker"] == "GLD" for i in data.pick_ideas(px, [], "2026-01-01"))   # a metal is never a buy idea
 n = main.check_notes({"why": "Up 3%.", "ideas": {
     "TGT": {"why": "Sales rose 5.6%.", "risk": "Costs 17 times profit.", "source": 0},
     "KO":  {"why": "Sales rose 5.6%.", "risk": "Sugar.", "source": 0}}}, news, facts)

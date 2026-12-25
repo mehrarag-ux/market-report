@@ -50,6 +50,15 @@ WATCHLIST = {
     "WQTM":  "Quantum ETF",
 }
 
+# Funds that follow one metal each. They trade like stocks, so the same prices and the same Keep, Watch or Drop rule work.
+METALS = {
+    "GLD":  "Gold",
+    "SLV":  "Silver",
+    "PPLT": "Platinum",
+    "PALL": "Palladium",
+    "CPER": "Copper",
+}
+
 # Buy ideas come from this list: large, heavily traded US stocks. At most one idea per group.
 UNIVERSE = {
     "Chips":     "NVDA AVGO AMD MU INTC QCOM TXN AMAT LRCX KLAC ADI MRVL ARM ASML TSM NXPI MCHP MPWR TER ON SWKS GFS",
@@ -92,4 +101,4 @@ SECTOR_ETFS = {
 
 def core_tickers():
     """What every report needs, whatever the ideas are."""
-    return sorted({*INDICES, TNX, *WATCHLIST, *SECTOR_ETFS})
+    return sorted({*INDICES, TNX, *WATCHLIST, *METALS, *SECTOR_ETFS})

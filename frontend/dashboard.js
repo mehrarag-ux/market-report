@@ -1,5 +1,5 @@
 /* The dashboard: everything on one screen. What you own stays in this browser */
-import { S, $, $$, esc, money, dollars, signed, tone, day, clamp, num, icon, nameOf, find, plural, FINNHUB_KEY, Sheet, CALL, chg, sessionOf, hasLogo } from './app.js';
+import { S, $, $$, esc, money, dollars, signed, tone, day, clamp, num, icon, nameOf, find, plural, FINNHUB_KEY, Sheet, metals, chg, sessionOf, hasLogo } from './app.js';
 import { value, moves, size } from './money.js';
 
 const SHORT = { XLK: 'Tech', XLF: 'Banks', XLE: 'Energy', XLV: 'Health', XLY: 'Shopping', XLP: 'Food', XLI: 'Industry', XLB: 'Materials', XLU: 'Power', XLRE: 'Property', XLC: 'Media' };
@@ -67,22 +67,23 @@ function buyTile(v) {
 }
 
 function stockTile(v, w) {
-  const own = new Map(w.rows.map(r => [r.t, r])), T = [...new Set([...v.stocks.map(s => s.ticker), ...own.keys()])], m6 = t => find(t)?.m6 ?? null;
+  const own = new Map(w.rows.map(r => [r.t, r])), T = [...new Set([...v.stocks.map(s => s.ticker), ...own.keys()])], m6 = t => find(t)?.m6 ?? null, M = metals(v);
   const G = ORDER.map(([k, n]) => [k, n, T.filter(t => verdictOf(t) === k).sort((a, b) => (own.get(b)?.worth ?? 0) - (own.get(a)?.worth ?? 0) || (k === 'DROP' ? m6(a) - m6(b) : m6(b) - m6(a)))]).filter(g => g[2].length);
-  S.list = G.flatMap(g => g[2]);
+  S.list = [...new Set([...G.flatMap(g => g[2]), ...M.map(x => x.ticker)])];
   return `<header><h2>Your stocks</h2><button type="button" class="link" data-own>${own.size ? 'Edit' : 'Add shares'}</button></header><div class="tb" style="--n:${T.length};--g:${G.length}"><div class="th" aria-hidden="true"><span></span><span></span><span>Price</span><span>Today</span><span>6 months</span>${own.size ? '<span>Yours</span>' : ''}</div>
-    ${G.map(([k, n, ts]) => `<h3 class="${k}">${n} <span>${ts.length}</span></h3>${ts.map(t => { const q = quote(t); return `<button type="button" data-t="${esc(t)}">${icon(t)}<b>${esc(nameOf(t))}</b><span>${q ? money(q.price) : '–'}</span><span class="${tone(q?.day)}">${signed(q?.day, 1)}</span><span class="${tone(m6(t))}">${signed(m6(t))}</span>${own.size ? `<span class="yo">${own.get(t)?.worth ? dollars(own.get(t).worth) : ''}</span>` : ''}</button>`; }).join('')}`).join('')}</div>`;
+    ${G.map(([k, n, ts]) => `<h3 class="${k}">${n} <span>${ts.length}</span></h3>${ts.map(t => { const q = quote(t); return `<button type="button" data-t="${esc(t)}">${icon(t)}<b>${esc(nameOf(t))}</b><span>${q ? money(q.price) : '–'}</span><span class="${tone(q?.day)}">${signed(q?.day, 1)}</span><span class="${tone(m6(t))}">${signed(m6(t))}</span>${own.size ? `<span class="yo">${own.get(t)?.worth ? dollars(own.get(t).worth) : ''}</span>` : ''}</button>`; }).join('')}`).join('')}</div>
+    ${M.length ? `<div class="metals"><h3>Metals <span>6 months</span></h3><div>${M.map(x => `<button type="button" data-t="${x.ticker}">${icon(x.ticker)}<b>${esc(x.name)}</b><span class="${tone(x.m6)}">${signed(x.m6)}</span></button>`).join('')}</div></div>` : ''}`;
 }
 
 /* ---------- what you own ---------- */
 const Edit = {
   open() { this.draw(); $('#own').showModal(); },
   draw() {
-    const N = S.logos.names || {}, T = Object.keys(Own.all), more = S.view.stocks.map(s => s.ticker).filter(t => !Own.all[t]);
+    const N = S.logos.names || {}, T = Object.keys(Own.all), more = [...S.view.stocks, ...metals(S.view)].map(s => s.ticker).filter(t => !Own.all[t]);
     $('#ownIn').innerHTML = `<div class="bar"><h2 id="ownTitle">What you own</h2><button class="btn" type="button" data-shut>Done</button></div>
       <form class="add"><input name="t" list="names" autocomplete="off" autocapitalize="characters" placeholder="Add a company or its ticker" aria-label="Add a company or its ticker"><button class="btn quiet">Add</button><datalist id="names">${Object.entries(N).map(([t, n]) => `<option value="${esc(n)}">${t}</option>`).join('')}</datalist></form><p class="note" id="ownSay" role="status"></p>
       ${T.length ? `<div class="have">${T.map(t => `<div data-row="${esc(t)}">${icon(t)}<b>${esc(nameOf(t))}</b><label><span>Shares</span><input inputmode="decimal" data-k="n" value="${Own.all[t].n || ''}"></label><label><span>Paid each, $</span><input inputmode="decimal" data-k="p" value="${Own.all[t].p || ''}" placeholder="optional"></label><button type="button" class="ib" data-del="${esc(t)}" aria-label="Remove ${esc(nameOf(t))}"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button></div>`).join('')}</div>` : ''}
-      ${more.length ? `<p class="lbl">Stocks you follow</p><div class="chips">${more.map(t => `<button type="button" data-add="${esc(t)}">${icon(t)}${esc(nameOf(t))}</button>`).join('')}</div>` : ''}
+      ${more.length ? `<p class="lbl">Stocks and metals you follow</p><div class="chips">${more.map(t => `<button type="button" data-add="${esc(t)}">${icon(t)}${esc(nameOf(t))}</button>`).join('')}</div>` : ''}
       <p class="note">Saved only in this browser. Clearing its data removes it.</p>`;
   },
   add(t) { if (!Own.all[t]) Own.set(t, { n: 0, p: null }); this.draw(); $(`[data-row="${CSS.escape(t)}"] input`, $('#own'))?.focus(); },
@@ -103,7 +104,7 @@ const Chat = {
   past: [],
   tips: ['What should I buy next, and why?', 'What should I sell first?', 'What is the biggest risk today?'],
   draw() {
-    const names = [...new Set([...S.view.ideas, ...(S.view.next || []), ...S.view.stocks].map(x => x.ticker))].map(t => [t, nameOf(t)]), link = s => { let h = esc(s); for (const [t, n] of names) h = h.replace(new RegExp(`(?<![\\w>"-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;')}(?![\\w<"-])`), `<button type="button" data-t="${t}">${esc(n)}</button>`); return h; };
+    const names = [...new Set([...S.view.ideas, ...(S.view.next || []), ...S.view.stocks, ...metals(S.view)].map(x => x.ticker))].map(t => [t, nameOf(t)]), link = s => { let h = esc(s); for (const [t, n] of names) h = h.replace(new RegExp(`(?<![\\w>"-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;')}(?![\\w<"-])`), `<button type="button" data-t="${t}">${esc(n)}</button>`); return h; };
     $('#talk').innerHTML = this.past.map(p => `<p class="q">${esc(p.q)}</p>${p.a ? `<p class="a">${link(p.a)}</p>` : p.bad ? `<p class="a bad">${esc(p.bad)}</p>` : '<p class="a wait" role="status"><span class="sr">Thinking</span><i></i><i></i><i></i></p>'}`).join('') || `<p class="hello">What would you like to know?</p>${this.tips.map(t => `<button type="button" class="pill" data-tip>${t}</button>`).join('')}`;
     $('#talk').scrollTop = 1e6;
   },

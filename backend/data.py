@@ -18,7 +18,7 @@ import pandas as pd
 import requests
 
 from config import (
-    INDICES, TNX, WATCHLIST, SECTOR_OF, IDEAS,
+    INDICES, TNX, WATCHLIST, METALS, SECTOR_OF, IDEAS,
     SECTOR_ETFS, REPORTS_DIR, core_tickers,
 )
 
@@ -321,13 +321,13 @@ def verdict(m: dict, mkt: float) -> str:
 
 
 def everyone(closes: pd.DataFrame) -> dict:
-    """Every company we check, in short, so the dashboard can value and judge any of them."""
+    """Every company and metal we check, in short, so the dashboard can value and judge any of them."""
     mkt = metrics_for(closes[MKT])["m6"]
     out = {}
-    for t in SECTOR_OF:
+    for t, sector in {**SECTOR_OF, **dict.fromkeys(METALS, "Metals")}.items():
         m = metrics_for(closes[t]) if t in closes else {}
         if m:
-            out[t] = {"sector": SECTOR_OF[t], **{k: m[k] for k in ("price", "day", "m1", "m6", "y1")}, "verdict": verdict(m, mkt)}
+            out[t] = {"sector": sector, **({"name": METALS[t]} if t in METALS else {}), **{k: m[k] for k in ("price", "day", "m1", "m6", "y1")}, "verdict": verdict(m, mkt)}
     return out
 
 

@@ -16,7 +16,7 @@ The site has two views. The site always opens at the top of **Home**. Bookmark t
 2. **AI's first choice.** The one pick the AI would look at first, and why.
 3. **Today's picks.** Five stocks to hold for 12 months at most: why to buy, what could go wrong, and what $1,000 could become.
 4. **The market today.** What moved, how nervous investors are, how many industries rose, and interest rates.
-5. **Your stocks.** Each stock you follow is marked Consider selling, Watch or Keep, with one line of AI advice.
+5. **Your stocks.** Each stock you follow is marked Consider selling, Watch or Keep, with the last 6 months next to it. Open one for the AI advice. Five metals (gold, silver, platinum, palladium, copper) get the same marks. They are never buy ideas.
 6. **How past picks did.** Every buy call since December 24, 2026 against the S&P 500. Hidden until there is something to show.
 
 Click any stock for its price history, news and numbers. The email holds the same picks, stocks and results in short form.
@@ -108,7 +108,7 @@ python serve.py              # the site and its chat on http://localhost:8060
 
 ## Changing the stocks
 
-Edit `config.py`. `WATCHLIST` is the list you follow. `UNIVERSE` is where ideas come from.
+Edit `config.py`. `WATCHLIST` is the list you follow. `UNIVERSE` is where ideas come from. `METALS` is the list of metal funds, and `logos.py` draws their icons.
 
 ---
 
