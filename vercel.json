@@ -4,9 +4,20 @@
     {
       "src": "frontend/**",
       "use": "@vercel/static"
+    },
+    {
+      "src": "api/ask.py",
+      "use": "@vercel/python",
+      "config": {
+        "includeFiles": "frontend/reports/latest.json"
+      }
     }
   ],
   "routes": [
+    {
+      "src": "/api/ask",
+      "dest": "/api/ask.py"
+    },
     {
       "src": "/reports/(.*)",
       "dest": "/frontend/reports/$1"

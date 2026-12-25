@@ -1,17 +1,21 @@
 """
-Orchestrator: data -> LLM narrative -> render HTML + JSON -> save/email.
-Numbers from data.py (Twelve Data + FRED). LLM writes narrative only.
-Section 2 (Spotlights) removed. Section 8 = Risk Heat Map & Market Outlook.
+Orchestrator: data -> short LLM notes -> render HTML + JSON -> save and email.
+Every number comes from data.py. The LLM only explains.
+
+  python main.py              build the report and email it
+  python main.py --no-email   build it only
 """
 
-import os, sys, json, re, smtplib, logging, datetime, time
+import os, sys, json, re, time, smtplib, logging, datetime
+import html as html_lib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+import requests
 from dotenv import load_dotenv
 
-from config import CONFIG, REPORTS_DIR, LOG_DIR, SPOTLIGHTS
-from data import get_market_context, build_report_data, fundamentals_for
-from prompts import narrative_prompt
+from config import CONFIG, REPORTS_DIR, LOG_DIR
+from data import build_report_data, headlines
+from prompts import CALLS, narrative_prompt
 
 load_dotenv()
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -26,539 +30,294 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-C   = lambda v: "#1a7a3c" if (isinstance(v, (int, float)) and v >= 0) else "#c0392b"
-TH  = 'style="background:#0a3d62;color:#fff;padding:8px;text-align:left;font-size:11px"'
-TD  = 'style="padding:8px;border-bottom:1px solid #eee;font-size:13px"'
-TBL = 'style="width:100%;border-collapse:collapse;font-size:13px;margin:12px 0"'
-H2  = 'style="color:#0a3d62;font-size:16px;border-bottom:2px solid #0a3d62;padding-bottom:4px;margin-top:28px"'
+# ---- Email look ------------------------------------------------------------
+# Tables and inline styles only: Gmail and Outlook drop almost everything else.
+INK, INK2, LINE = "#14202a", "#4d5b66", "#d9e0e4"
+UP, DOWN         = "#0b7a4b", "#c03325"
+FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+SUB  = f'style="margin:0 0 14px;font-size:15px;line-height:1.5;color:{INK2}"'
+TBL  = 'role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse"'
+CALL = {"KEEP": ("#d8efe2", "#075c37"), "WATCH": ("#fbe9c4", "#6f4600"), "DROP": ("#fae0db", "#98241a")}
+FLAG = {"GREEN": ("Fine", UP), "AMBER": ("Watch", "#9a6200"), "RED": ("Warning", DOWN)}
 
 
-def span(v, suffix="%"):
+def esc(v):
+    return html_lib.escape(str(v if v is not None else ""), quote=False)
+
+
+def span(v, plain=False):
+    """Signed percent. plain: no colour, for the VIX, where up is not good news."""
     if v is None:
-        return '<span style="color:#888">N/A</span>'
-    return f'<span style="color:{C(v)};font-weight:bold">{v:+.2f}{suffix}</span>'
+        return f'<span style="color:{INK2}">n/a</span>'
+    sign = "+" if v > 0 else "\u2212" if v < 0 else ""
+    return f'<span style="color:{INK if plain else UP if v >= 0 else DOWN};white-space:nowrap">{sign}{abs(v):.2f}%</span>'
 
 
-def span_str(pct_str):
-    try:
-        v = float(pct_str.replace("%", ""))
-        return f'<span style="color:{C(v)};font-weight:bold">{pct_str}</span>'
-    except Exception:
-        return pct_str
+def money(v):
+    return f"{v:,.2f}" if isinstance(v, (int, float)) else esc(v or "n/a")
 
 
-def get_narrative(mkt, data) -> dict:
-    import anthropic
-    prompt = narrative_prompt(mkt, data)
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-    resp   = client.messages.create(
-        model=CONFIG["claude_model"],
-        max_tokens=CONFIG["max_tokens"],
-        tools=[{"type": "web_search_20250305", "name": "web_search"}],
-        messages=[{"role": "user", "content": prompt}],
-    )
-    raw = "".join(b.text for b in resp.content if hasattr(b, "text") and b.text)
-    raw = re.sub(r"```json\s*|```\s*", "", raw).strip()
-    m   = re.search(r"\{.*\}", raw, re.S)
-    try:
-        return json.loads(m.group(0) if m else raw)
-    except Exception as e:
-        log.error(f"narrative JSON parse failed: {e}")
-        return {}
+def section(title, body):
+    return (f'<h2 style="margin:44px 0 12px;font-size:24px;line-height:1.2;letter-spacing:-.02em;'
+            f'color:{INK}">{title}</h2>{body}')
 
 
-def render_indices(rows):
-    head = "".join(
-        f"<th {TH}>{h}</th>"
-        for h in ["Index","Closing Price","Day","1 Week","1 Month","1 Year","52W High","52W Low"]
-    )
+def cell(html, align="left", size=15, pad="11px 0 11px 10px"):
+    return (f'<td align="{align}" style="text-align:{align};padding:{pad};border-bottom:1px solid {LINE};'
+            f'font-size:{size}px;line-height:1.35;color:{INK};vertical-align:top">{html}</td>')
+
+
+def table(heads, rows):
+    """First column left, the rest right."""
+    side = lambda i: "left" if i == 0 else "right"
+    th = "".join(
+        f'<th align="{side(i)}" style="text-align:{side(i)};padding:0 0 8px {0 if i == 0 else 10}px;'
+        f'border-bottom:1px solid {LINE};font-size:13px;font-weight:500;color:{INK2}">{h}</th>'
+        for i, h in enumerate(heads))
     body = "".join(
-        f"<tr><td {TD}>{r['index']}</td><td {TD}>{r['closing_price']}</td>"
-        f"<td {TD}>{span(r['day_change'])}</td><td {TD}>{span(r['1_week'])}</td>"
-        f"<td {TD}>{span(r['1_month'])}</td><td {TD}>{span(r['1_year'])}</td>"
-        f"<td {TD}>{r['52w_high']}</td><td {TD}>{r['52w_low']}</td></tr>"
-        for r in rows
-    )
-    return f"<table {TBL}><tr>{head}</tr>{body}</table>"
+        "<tr>" + "".join(cell(c, side(i), pad="11px 0" if i == 0 else "11px 0 11px 10px") for i, c in enumerate(r)) + "</tr>"
+        for r in rows)
+    return f"<table {TBL}><tr>{th}</tr>{body}</table>"
 
 
-def render_macro_indicators(macro):
-    if not macro:
+def small(t):
+    return f'<br><span style="font-size:13px;color:{INK2}">{t}</span>'
+
+
+def badge(verdict):
+    bg, fg = CALL[verdict]
+    return (f'<span style="display:inline-block;padding:3px 10px;border-radius:6px;background:{bg};'
+            f'color:{fg};font-size:14px;font-weight:700">{CALLS[verdict]}</span>')
+
+
+# ---- The LLM's part ----------------------------------------------------------
+def ask_gemini(model, prompt):
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", timeout=200,
+                      headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+                      json={"contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": {"responseMimeType": "application/json"}})
+    r.raise_for_status()
+    return "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
+
+
+def ask_claude(model, prompt):
+    import anthropic
+    resp = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"]).messages.create(
+        model=model, max_tokens=CONFIG["max_tokens"], messages=[{"role": "user", "content": prompt}])
+    return "".join(b.text for b in resp.content if b.type == "text")
+
+
+def check_notes(narr, news, data):
+    """Drop any note with a figure that is not in that stock's own headlines or numbers. Source numbers become links."""
+    nums = lambda t: set(re.findall(r"\d+(?:[.,]\d+)*", t))
+    rows = {"market": data["indices"], **{r["ticker"]: r for r in data["stocks"] + data.get("next", []) + data["ideas"]}}
+    def ok(t, about):
+        row   = rows.get(about) or {}
+        whole = " ".join(str(abs(round(v))) for v in row.values() if isinstance(v, (int, float)))
+        given = json.dumps(row) + f" {whole} " + " ".join(a["headline"] + " " + a["summary"] for a in news if a["about"] == about)
+        if isinstance(t, str) and nums(t) <= nums(given) | {"500"}:
+            return t
+        log.warning(f"Dropped a note on {about}, figure not in its headlines: {t}")
         return ""
-    rows = ""
+    ideas = {}
+    for t, n in (narr.get("ideas") or {}).items():
+        s, why = n.get("source"), ok(n.get("why") or "", t)
+        mine   = type(s) is int and 0 <= s < len(news) and news[s]["about"] == t
+        ideas[t] = {"does": ok(n.get("does") or "", t), "why": why, "risk": ok(n.get("risk") or "", t), "skip": n.get("skip") is True,
+                    "source": news[s]["url"] if why and mine else ""}
+    first = narr.get("first") or {}
+    pick  = first.get("ticker")
+    return {"why": ok(narr.get("why") or "", "market"), "ideas": ideas,
+            "first": {"ticker": pick, "why": ok(first.get("why") or "", pick)} if pick in ideas else {},
+            "stocks": {t: {k: ok(v.get(k) or "", t) for k in ("advice", "news")} for t, v in (narr.get("stocks") or {}).items()}}
 
-    spread = macro.get("spread_10y2y")
-    sc     = macro.get("spread_chg")
-    if spread is not None:
-        col   = "#c0392b" if macro.get("spread_inverted") else "#1a7a3c"
-        label = "INVERTED" if macro.get("spread_inverted") else "NORMAL"
-        chg   = f" ({sc:+.3f}pp)" if sc is not None else ""
-        rows += (
-            f"<tr><td {TD}><strong>2Y/10Y Spread</strong></td>"
-            f"<td {TD}><span style='color:{col};font-weight:bold'>{spread:+.3f}%{chg}</span></td>"
-            f"<td {TD}><span style='background:{col};color:#fff;padding:2px 8px;"
-            f"border-radius:3px;font-size:11px'>{label}</span></td></tr>"
-        )
 
-    t5 = macro.get("tips_5y")
-    if t5 is not None:
-        flag = " (FLAG: diverging from 2% target)" if macro.get("tips_5y_flag") else ""
-        rows += (
-            f"<tr><td {TD}><strong>TIPS 5Y Breakeven</strong></td>"
-            f"<td {TD}>{t5:.2f}%{flag}</td>"
-            f"<td {TD}>Fed target: 2.0%</td></tr>"
-        )
+def get_narrative(data) -> dict:
+    """Short notes from the first LLM that answers. The report still goes out without them."""
+    news = headlines(data)
+    if not news:
+        log.error("No AI notes today: no headlines")
+        return {}
+    prompt = narrative_prompt(data, news)
+    models = [(ask_gemini, m) for m in CONFIG["gemini_models"]] + [(ask_claude, CONFIG["claude_model"])]
+    for ask, model in models + [(None, "")] + models[:-1]:
+        if not ask:
+            time.sleep(60)      # the free models are often busy for a minute, so try each once more
+            continue
+        try:
+            raw  = ask(model, prompt)
+            narr = check_notes(json.loads(raw[raw.index("{"): raw.rindex("}") + 1]), news, data)
+            log.info(f"Notes by {model} from {len(news)} headlines")
+            return narr
+        except Exception as e:
+            log.warning(f"{model} gave no notes: {str(e)[:200]}")
+    log.error("No AI notes today: every model failed")
+    return {}
 
-    t10 = macro.get("tips_10y")
-    if t10 is not None:
-        flag = " (FLAG: diverging from 2% target)" if macro.get("tips_10y_flag") else ""
-        rows += (
-            f"<tr><td {TD}><strong>TIPS 10Y Breakeven</strong></td>"
-            f"<td {TD}>{t10:.2f}%{flag}</td>"
-            f"<td {TD}>Fed target: 2.0%</td></tr>"
-        )
 
-    sofr  = macro.get("sofr")
-    ff_lo = macro.get("ff_lower")
-    ff_hi = macro.get("ff_upper")
-    if sofr is not None:
-        spike = macro.get("sofr_spike", False)
-        col   = "#c0392b" if spike else "#333"
-        note  = "SPIKE - above Fed Funds upper bound" if spike else (
-            f"within target {ff_lo:.2f}%-{ff_hi:.2f}%" if (ff_lo and ff_hi) else ""
-        )
-        rows += (
-            f"<tr><td {TD}><strong>SOFR</strong></td>"
-            f"<td {TD}><span style='color:{col}'>{sofr:.4f}%</span></td>"
-            f"<td {TD}>{note}</td></tr>"
-        )
+def plain_reason(i):
+    """Used when the LLM gave no reason."""
+    return f"Up {i['m6']:.0f}% in six months and {i['y1']:.0f}% in a year, and still near its high."
 
-    dxy     = macro.get("dxy")
-    dxy_chg = macro.get("dxy_chg")
-    if dxy is not None:
-        chg_html = span(dxy_chg) if dxy_chg is not None else ""
-        rows += (
-            f"<tr><td {TD}><strong>DXY Broad USD (weekly)</strong></td>"
-            f"<td {TD}>{dxy:.2f} {chg_html}</td>"
-            f"<td {TD}>DTWEXBGS — week-over-week change</td></tr>"
-        )
 
+def add_notes(data, narr):
+    notes = narr.get("ideas") or {}
+    news  = narr.get("stocks") or {}
+    for i in data["ideas"] + data["next"]:
+        n = notes.get(i["ticker"]) or {}
+        i["why"], i["risk"], i["source"] = n.get("why") or plain_reason(i), n.get("risk") or "", n.get("source") or ""
+        i["does"] = n.get("does") or ""
+    for s in data["stocks"]:
+        s.update(news.get(s["ticker"]) or {"advice": "", "news": ""})
+    first = narr.get("first") or {}
+    data["first"] = first if first.get("why") and any(i["ticker"] == first["ticker"] for i in data["ideas"]) else {}
+    data["why"] = narr.get("why") or ""
+
+
+def record_line(rows):
+    """One sentence on how every past call did."""
     if not rows:
         return ""
-    head = "".join(f"<th {TH}>{h}</th>" for h in ["Macro Indicator","Value","Signal / Note"])
-    return f"<table {TBL}><tr>{head}</tr>{rows}</table>"
+    avg  = lambda k: sum(r[k] for r in rows) / len(rows)
+    won  = sum(r["ret"] > r["spy"] for r in rows)
+    sign = lambda v: f"{'+' if v > 0 else chr(8722) if v < 0 else ''}{abs(v):.1f}%"
+    return (f"{won} of {len(rows)} past calls beat the S&P 500. "
+            f"On average they returned {sign(avg('ret'))}, the index {sign(avg('spy'))}.")
 
 
-def render_early_warning(ew):
-    badge = {"GREEN": "#1a7a3c", "AMBER": "#f59e0b", "RED": "#c0392b", "GREY": "#888"}
-    rows  = "".join(
-        f"<tr><td {TD}>{s['name']}</td>"
-        f"<td {TD}><span style='background:{badge[s['status']]};color:#fff;"
-        f"padding:2px 8px;border-radius:3px;font-size:11px'>{s['status']}</span></td>"
-        f"<td {TD}>{s['meaning']}</td></tr>"
-        for s in ew["signals"]
-    )
-    head = "".join(f"<th {TH}>{h}</th>" for h in ["Signal","Status","What It Means"])
-    warn = (
-        '<div style="background:#c0392b;color:#fff;padding:8px 12px;border-radius:4px;'
-        'margin-top:8px;font-weight:bold">CORRECTION RISK - Consider reducing exposure or adding hedges</div>'
-        if ew["correction_risk"] else ""
-    )
+# ---- Email -------------------------------------------------------------------
+def verb(v):
+    return "closed" if v is None else "rose" if v > 0 else "fell" if v < 0 else "held at"
+
+
+def render_skyline(closes, days=60, height=84):
+    """Three months of the S&P 500 as the ground line. Table cells, so it shows with images blocked."""
+    ys = [c for c in closes if c is not None][-days:]
+    if len(ys) < 2:
+        return ""
+    lo, top = min(ys), max(ys) - min(ys) or 1
+    bars = "".join(
+        f'<td valign="bottom" style="padding:0;vertical-align:bottom;font-size:0;line-height:0"><div style="height:{round(10 + (height - 10) * (y - lo) / top)}px;'
+        f'background:{"#ffd23f" if i == len(ys) - 1 else "#ffffff"}"></div></td>'
+        for i, y in enumerate(ys))
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;'
+            f'table-layout:fixed"><tr height="{height}">{bars}</tr></table>')
+
+
+def render_hero(data):
+    """The block takes the colour of the session, like the dashboard's sky."""
+    spy, qqq, vix = (next((m for n, m in data["indices"].items() if k in n), {}) for k in ("S&P", "Nasdaq", "VIX"))
+    d    = spy.get("day")
+    bg   = "#3d4a5c" if d is None or abs(d) < 0.1 else "#14573b" if d > 0 else "#8c2a16"
+    pct  = lambda v: "n/a" if v is None else f"{abs(v):.2f}%"
+    v    = vix.get("price")
+    fear = "" if v is None else (
+        f"<br>Fear index {'high' if v >= 28 else 'elevated' if v >= 20 else 'calm'} at {v:.1f}.")
+    day  = datetime.date.fromisoformat(data["session"])
+    sky  = render_skyline(data["series"]["closes"]["SPY"])
+    ground = f'<tr><td bgcolor="{bg}" style="padding:0;background:{bg}">{sky}</td></tr>' if sky else ""
     return (
-        f"<table {TBL}><tr>{head}</tr>{rows}</table>"
-        f"<p><strong>Overall: {ew['overall']}</strong></p>{warn}"
+        f'<table {TBL}><tr><td bgcolor="{bg}" style="background:{bg};padding:30px 28px 28px;border-radius:14px 14px 0 0">'
+        f'<p style="margin:0 0 10px;font-size:15px;color:#ffffff">{day.strftime("%A, %B")} {day.day}, {day.year}</p>'
+        f'<h1 style="margin:0;font-size:30px;line-height:1.18;letter-spacing:-.025em;font-weight:600;color:#ffffff">'
+        f'The S&amp;P 500 {verb(d)} {pct(d)} and the Nasdaq 100 {verb(qqq.get("day"))} '
+        f'{pct(qqq.get("day"))}.{fear}</h1></td></tr>'
+        f'{ground}</table>'
     )
 
 
-def render_ai_table(rows):
-    head = "".join(
-        f"<th {TH}>{h}</th>"
-        for h in ["Ticker","Company","Price","Day","1 Week","1 Month","1 Year","52W Low","52W High","Beta"]
-    )
-    body = "".join(
-        f"<tr><td {TD}>{r['ticker']}</td><td {TD}>{r['company']}</td><td {TD}>{r['price']}</td>"
-        f"<td {TD}>{span(r['day_change'])}</td><td {TD}>{span(r['1_week'])}</td>"
-        f"<td {TD}>{span(r['1_month'])}</td><td {TD}>{span(r['1_year'])}</td>"
-        f"<td {TD}>{r['52w_low']}</td><td {TD}>{r['52w_high']}</td>"
-        f"<td {TD}>{r['beta'] if r['beta'] is not None else 'N/A'}</td></tr>"
-        for r in rows
-    )
-    return f"<table {TBL}><tr>{head}</tr>{body}</table>"
+def short_date(iso):
+    d = datetime.date.fromisoformat(iso)
+    return f"{d.strftime('%b')} {d.day}"
 
 
-def render_earnings(narr_earnings, fund_cache):
-    rows = ""
-    for s in SPOTLIGHTS:
-        date = fund_cache.get(s["symbol"], {}).get("earnings", "N/A")
-        rows += (
-            f"<tr><td {TD}>{s['name']}</td><td {TD}>{s['symbol']}</td>"
-            f"<td {TD}>{date}</td>"
-            f"<td {TD}><span style='background:#0a3d62;color:#fff;padding:1px 6px;"
-            f"border-radius:3px;font-size:10px'>WATCHLIST</span></td></tr>"
-        )
-    spotlight_syms = {s["symbol"] for s in SPOTLIGHTS}
-    for e in (narr_earnings or []):
-        if e.get("ticker") in spotlight_syms:
-            continue
-        rows += (
-            f"<tr><td {TD}>{e.get('company','')}</td><td {TD}>{e.get('ticker','')}</td>"
-            f"<td {TD}>{e.get('date','N/A')}</td><td {TD}></td></tr>"
-        )
-    head = "".join(f"<th {TH}>{h}</th>" for h in ["Company","Ticker","Next Earnings",""])
-    return f"<table {TBL}><tr>{head}</tr>{rows}</table>"
-
-
-def render_sector_opportunity_radar(sor):
-    if not sor:
-        return "<p>No sector opportunity data available.</p>"
-
-    out = ""
-    mc  = sor.get("macro_context", "")
-    if mc:
-        out += f"<p><strong>{mc}</strong></p>"
-
-    themes = sor.get("themes", [])
-    if themes:
-        conv_col = {"HIGH": "#1a7a3c", "MEDIUM": "#f59e0b", "LOW": "#888"}
-        head = "".join(
-            f"<th {TH}>{h}</th>"
-            for h in ["Sector","Theme","Opportunity Driver","Conviction","Time Horizon","Illustrative Names"]
-        )
-        body = ""
-        for t in themes:
-            c   = t.get("conviction", "MEDIUM").upper()
-            col = conv_col.get(c, "#888")
-            body += (
-                f"<tr>"
-                f"<td {TD}><strong>{t.get('sector','')}</strong></td>"
-                f"<td {TD}>{t.get('theme','')}</td>"
-                f"<td {TD}>{t.get('opportunity_driver','')}</td>"
-                f"<td {TD}><span style='color:{col};font-weight:bold'>{c}</span></td>"
-                f"<td {TD}>{t.get('time_horizon','')}</td>"
-                f"<td {TD}><em>{t.get('illustrative_names','')}</em></td>"
-                f"</tr>"
-            )
-        out += '<h3 style="color:#0a3d62;font-size:14px;margin-top:16px">Thematic Opportunity Table</h3>'
-        out += f"<table {TBL}><tr>{head}</tr>{body}</table>"
-
-    for dd in sor.get("deep_dives", []):
-        out += (
-            f'<h3 style="color:#0a3d62;font-size:14px;margin-top:20px">'
-            f'Sector Deep Dive: {dd.get("sector","")}</h3>'
-        )
-        out += f"<p><strong>Sector Snapshot:</strong> {dd.get('snapshot','')}</p>"
-        out += f"<p><strong>Why Today Matters:</strong> {dd.get('why_today','')}</p>"
-        sub = dd.get("sub_industries", [])
-        if sub:
-            out += "<p><strong>Sub-Industry Conviction Ranking:</strong></p><ol>"
-            for si in sub:
-                out += (
-                    f"<li><strong>{si.get('name','')} ({si.get('conviction','')})</strong> - "
-                    f"{si.get('rationale','')} "
-                    f"<em>Illustrative: {si.get('illustrative','')}</em></li>"
-                )
-            out += "</ol>"
-        out += f"<p><strong>Key Risk:</strong> {dd.get('key_risk','')}</p>"
-
-    return out
-
-
-def render_risk_heat_map_outlook(rho):
-    if not rho:
-        return "<p>No data available.</p>"
-
-    out = ""
-    posture = rho.get("posture", "")
-    if posture:
-        out += f"<p><strong>{posture}</strong></p>"
-
-    # Risk heat map
-    rhm = rho.get("risk_heat_map", [])
-    if rhm:
-        risk_col = {"Low": "#1a7a3c", "Medium": "#f59e0b", "High": "#c0392b"}
-        sig_col  = {"OVERWEIGHT": "#1a7a3c", "SELECTIVE": "#f59e0b", "NEUTRAL": "#929db2", "UNDERWEIGHT": "#c0392b"}
-        def risk_cell(level, note):
-            col = risk_col.get(level, "#929db2")
-            dot = f"<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:{col};margin-right:5px;vertical-align:middle'></span>"
-            n   = f" <span style='color:#888;font-size:10px'>({note})</span>" if note else ""
-            return f"<td {TD}>{dot}{level}{n}</td>"
-        head = "".join(f"<th {TH}>{h}</th>" for h in ["Sector","Macro Risk","Thematic Risk","Geo Risk","Valuation Risk","Signal"])
-        body = ""
-        for r in rhm:
-            sc  = r.get("overall_signal", "NEUTRAL")
-            col = sig_col.get(sc, "#929db2")
-            body += (
-                f"<tr><td {TD}><strong>{r.get('sector','')}</strong></td>"
-                + risk_cell(r.get("macro_risk",""), r.get("macro_note",""))
-                + risk_cell(r.get("thematic_risk",""), r.get("thematic_note",""))
-                + risk_cell(r.get("geo_risk",""), r.get("geo_note",""))
-                + risk_cell(r.get("valuation_risk",""), r.get("valuation_note",""))
-                + f"<td {TD}><span style='color:{col};font-weight:bold'>{sc}</span></td></tr>"
-            )
-        out += f'<h3 style="color:#0a3d62;font-size:14px;margin-top:16px">Sector Risk Heat Map</h3>'
-        out += f"<table {TBL}><tr>{head}</tr>{body}</table>"
-
-    # Catalysts vs risks
-    cr = rho.get("catalysts_risks", [])
-    if cr:
-        head = "".join(f"<th {TH}>{h}</th>" for h in ["Sector","Top 2 Catalysts","Top 2 Risks","Illustrative Names"])
-        body = ""
-        for r in cr:
-            cats  = "".join(f"<li>{c}</li>" for c in (r.get("catalysts") or []))
-            risks = "".join(f"<li>{k}</li>" for k in (r.get("risks") or []))
-            body += (
-                f"<tr><td {TD}><strong>{r.get('sector','')}</strong></td>"
-                f"<td {TD}><ul style='padding-left:16px;margin:0'>{cats}</ul></td>"
-                f"<td {TD}><ul style='padding-left:16px;margin:0'>{risks}</ul></td>"
-                f"<td {TD}><em>{r.get('illustrative_names','')}</em></td></tr>"
-            )
-        out += f'<h3 style="color:#0a3d62;font-size:14px;margin-top:20px">Upside Catalysts vs Downside Risks</h3>'
-        out += f"<table {TBL}><tr>{head}</tr>{body}</table>"
-
-    # 7-day catalyst calendar
-    cal = rho.get("catalyst_calendar", [])
-    if cal:
-        head = "".join(f"<th {TH}>{h}</th>" for h in ["Date","Event","Sectors Impacted","Bull Scenario","Bear Scenario"])
-        body = "".join(
-            f"<tr><td {TD}><strong>{r.get('date','')}</strong></td>"
-            f"<td {TD}>{r.get('event','')}</td>"
-            f"<td {TD}>{r.get('sectors_impacted','')}</td>"
-            f"<td {TD}><span style='color:#1a7a3c'>{r.get('bull_scenario','')}</span></td>"
-            f"<td {TD}><span style='color:#c0392b'>{r.get('bear_scenario','')}</span></td></tr>"
-            for r in cal
-        )
-        out += f'<h3 style="color:#0a3d62;font-size:14px;margin-top:20px">7-Day Catalyst Calendar</h3>'
-        out += f"<table {TBL}><tr>{head}</tr>{body}</table>"
-
-    # 3-scenario outlook
-    scens = rho.get("scenarios", [])
-    if scens:
-        sc_col = {"Bull Case": "#1a7a3c", "Base Case": "#f59e0b", "Bear Case": "#c0392b"}
-        head = "".join(f"<th {TH}>{h}</th>" for h in ["Scenario","Prob","Key Trigger","Beneficiary Sectors","Vulnerable Sectors","SPY Implication"])
-        body = ""
-        for r in scens:
-            sc  = r.get("scenario", "")
-            col = sc_col.get(sc, "#929db2")
-            body += (
-                f"<tr><td {TD}><span style='color:{col};font-weight:bold'>{sc}</span></td>"
-                f"<td {TD}><strong>{r.get('probability','')}</strong></td>"
-                f"<td {TD}>{r.get('key_trigger','')}</td>"
-                f"<td {TD}>{r.get('beneficiary_sectors','')}</td>"
-                f"<td {TD}>{r.get('vulnerable_sectors','')}</td>"
-                f"<td {TD}>{r.get('spy_implication','')}</td></tr>"
-            )
-        out += f'<h3 style="color:#0a3d62;font-size:14px;margin-top:20px">3-Scenario Market Outlook</h3>'
-        out += f"<table {TBL}><tr>{head}</tr>{body}</table>"
-
-    # Health dashboard
-    hd = rho.get("health_dashboard", [])
-    if hd:
-        badge_col = {"GREEN": "#1a7a3c", "AMBER": "#f59e0b", "RED": "#c0392b"}
-        head = "".join(f"<th {TH}>{h}</th>" for h in ["Signal","Reading","Status","Change from Prior Session"])
-        body = ""
-        for r in hd:
-            st  = r.get("status", "GREEN")
-            col = badge_col.get(st, "#929db2")
-            body += (
-                f"<tr><td {TD}><strong>{r.get('signal','')}</strong></td>"
-                f"<td {TD}>{r.get('reading','')}</td>"
-                f"<td {TD}><span style='background:{col};color:#fff;padding:2px 8px;border-radius:3px;font-size:11px'>{st}</span></td>"
-                f"<td {TD}>{r.get('change','')}</td></tr>"
-            )
-        out += f'<h3 style="color:#0a3d62;font-size:14px;margin-top:20px">Market Health Dashboard</h3>'
-        out += f"<table {TBL}><tr>{head}</tr>{body}</table>"
-
-    return out
-
-
-def render_portfolio_allocation(pa):
-    if not pa:
-        return "<p>No allocation data available.</p>"
-    head = "".join(f"<th {TH}>{h}</th>" for h in ["Bucket","Allocation %","Purpose"])
-    rows = "".join(
-        f"<tr><td {TD}><strong>{b.get('bucket','')}</strong></td>"
-        f"<td {TD}>{b.get('allocation_pct','')}%</td>"
-        f"<td {TD}>{b.get('purpose','')}</td></tr>"
-        for b in pa.get("buckets", [])
-    )
-    trigger = pa.get("rebalance_trigger", "")
+def render_idea(i):
+    target = f", analysts' target {money(i['target'])} ({i['upside']:+.0f}%)".replace("(-", "(\u2212") if i.get("target") else ""
+    report = f". Reports {'around ' if i.get('earnings_estimated') else ''}{short_date(i['earnings'])}" if i.get("earnings") else ""
+    risk   = f'<br><span style="color:{INK2}">Risk: {esc(i["risk"])}</span>' if i["risk"] else ""
     return (
-        f"<p>{pa.get('rationale','')}</p>"
-        f"<table {TBL}><tr>{head}</tr>{rows}</table>"
-        f"<p><strong>Rebalance Trigger:</strong> {trigger}</p>"
-    )
+        f'<table {TBL}><tr><td style="padding:16px 0 6px;font-size:15px;color:{INK}">'
+        f'<strong style="font-size:19px">{esc(i["ticker"])}</strong>&nbsp; <span style="color:{INK2}">{esc(i["name"])}</span></td>'
+        f'<td align="right" style="text-align:right;padding:16px 0 6px;font-size:19px;color:{INK}"><strong>{money(i["price"])}</strong></td></tr>'
+        f'<tr><td colspan="2" style="padding:0 0 16px;border-bottom:1px solid {LINE};font-size:16px;line-height:1.5;color:{INK}">'
+        f'{esc(i["why"])}{risk}<br><strong>Sell below {money(i["exit"])}</strong>{esc(target)}{report}.</td></tr></table>')
 
 
-def render_email(mkt, data, narr, fund_cache):
-    h = (
-        f'<div style="background:#0a3d62;color:#fff;padding:16px 20px;border-radius:6px;margin-bottom:24px">'
-        f'<h1 style="margin:0;font-size:20px">Daily Market Report</h1>'
-        f'<p style="margin:4px 0 0;font-size:13px;opacity:.85">'
-        f'{mkt["last_trading_day"]} - After Market Close | Singapore</p></div>'
-    )
-
-    h += f'<h2 {H2}>SECTION 1 - Market Summary</h2>'
-    h += render_indices(data["indices"])
-    h += f'<p>{narr.get("pulse","")}</p>'
-    h += render_macro_indicators(data.get("macro", {}))
-
-    h += f'<h2 {H2}>SECTION 1B - Early Warning</h2>'
-    h += render_early_warning(data["early_warning"])
-
-    h += f'<h2 {H2}>SECTION 2 - Watchlist</h2>'
-    h += render_ai_table(data["ai_rows"])
-
-    h += f'<h2 {H2}>SECTION 3 - Why Markets Moved</h2>'
-    h += "".join(f"<p>{p}</p>" for p in narr.get("why_paras", []))
-
-    win = "".join(f"<li>{w['name']}: {span_str(w['pct'])}</li>" for w in data["winners"])
-    los = "".join(f"<li>{l['name']}: {span_str(l['pct'])}</li>" for l in data["losers"])
-    mac = "".join(f"<li>{m}</li>" for m in narr.get("macro", []))
-    h += (
-        f'<h2 {H2}>SECTION 4 - Sector Rotation & Macro</h2>'
-        f'<strong>Winners</strong><ul>{win}</ul>'
-        f'<strong>Losers</strong><ul>{los}</ul>'
-        f'<strong>Macro</strong><ul>{mac}</ul>'
-    )
-
-    h += (
-        f'<h2 {H2}>SECTION 5 - Earnings Calendar</h2>'
-        f'<p style="font-size:11px;color:#888;margin-bottom:8px">'
-        f'Watchlist stocks verified. Broader NDX dates sourced via web search - confirm before trading.</p>'
-        + render_earnings(narr.get("earnings_calendar", []), fund_cache)
-    )
-
-    radar = "".join(
-        f"<li><strong>{r.get('theme')}</strong> - {r.get('why')} (e.g. {r.get('example')})</li>"
-        for r in narr.get("opportunity_radar", [])
-    )
-    h += (
-        f'<h2 {H2}>SECTION 6B - Opportunity Radar</h2>'
-        f'<ul>{radar}</ul><p>{narr.get("portfolio_direction","")}</p>'
-    )
-
-    h += f'<h2 {H2}>SECTION 6 - Sector Opportunity Radar</h2>'
-    h += render_sector_opportunity_radar(narr.get("sector_opportunity_radar", {}))
-
-    h += f'<h2 {H2}>SECTION 7 - Risk Heat Map & Market Outlook</h2>'
-    h += render_risk_heat_map_outlook(narr.get("risk_heat_map_outlook", {}))
-
-    h += f'<h2 {H2}>SECTION 8 - Portfolio Allocation (5-8 Year Horizon)</h2>'
-    h += render_portfolio_allocation(narr.get("portfolio_allocation"))
-
-    h += (
-        '<p style="font-size:11px;color:#888;border-top:1px solid #eee;'
-        'padding-top:12px;margin-top:32px">Auto-generated. Prices from public market data; '
-        'commentary AI-generated. Not financial advice.</p>'
-    )
-    return h
+def render_stocks(rows):
+    order = {"KEEP": 0, "WATCH": 1, "DROP": 2}
+    rows  = sorted(rows, key=lambda r: (order[r["verdict"]], -(r["m6"] or 0)))
+    return table(["Stock", "Close", "Day", "6 months", ""],
+                 [[f"<strong>{esc(r['ticker'])}</strong>" + (small(esc(r["name"])) if r["name"] != r["ticker"] else ""), money(r["price"]), span(r["day"]), span(r["m6"]), badge(r["verdict"])]
+                  for r in rows])
 
 
-def build_frontend_json(mkt, data, narr, fund_cache):
-    fmt_pct = lambda v: f"{v:+.2f}%" if v is not None else "-"
-
-    earnings_out = [
-        {"company": s["name"], "ticker": s["symbol"], "date": fund_cache.get(s["symbol"], {}).get("earnings", "N/A")}
-        for s in SPOTLIGHTS
+def render_email(data):
+    hot    = [s for s in data["warning"]["signals"] if s["status"] != "GREEN"]
+    checks = ("Market warning signs: all clear." if not hot else "Market warning signs: " + "; ".join(
+        f'{esc(s["name"])} <strong style="color:{FLAG[s["status"]][1]}">{esc(s["meaning"].split(" - ")[0])}</strong>' for s in hot) + ".")
+    ideas  = "".join(map(render_idea, data["ideas"])) or f"<p {SUB}>No stock passes every test today.</p>"
+    parts  = [
+        render_hero(data),
+        f'<p style="margin:26px 0 8px;font-size:19px;line-height:1.45;color:{INK}">{esc(data["why"])}</p>' if data["why"] else "",
+        f'<p style="margin:18px 0 0;font-size:15px;line-height:1.5;color:{INK2}">{checks}</p>',
+        section("Buy ideas, 12 months at most", ideas),
+        section("Your stocks", f'<p {SUB}>Keep: rising and ahead of the S&amp;P 500 over six months. Consider selling: neither.</p>' + render_stocks(data["stocks"])),
+        section("How past calls did", f'<p {SUB}>{esc(record_line(data["record"]))}</p>') if data["record"] else "",
+        f'<p style="margin:44px 0 0;font-size:13px;line-height:1.5;color:{INK2}">Prices and analyst targets come from Yahoo. '
+        f'Ideas are ranked by a fixed rule, and the notes are written by AI. This is not financial advice. You can lose money.</p>',
     ]
-    spotlight_tickers = {s["symbol"] for s in SPOTLIGHTS}
-    for e in (narr.get("earnings_calendar") or []):
-        if e.get("ticker") not in spotlight_tickers:
-            earnings_out.append(e)
-
-    sor_html = render_sector_opportunity_radar(narr.get("sector_opportunity_radar", {}))
-    rho_html = render_risk_heat_map_outlook(narr.get("risk_heat_map_outlook", {}))
-
-    return {
-        "date":      mkt["last_trading_day_iso"],
-        "generated": datetime.datetime.now().isoformat(),
-        "mkt_data": [
-            {
-                "index":         r["index"],
-                "closing_price": r["closing_price"],
-                "day_change":    fmt_pct(r["day_change"]),
-                "1_week":        fmt_pct(r["1_week"]),
-                "1_month":       fmt_pct(r["1_month"]),
-                "1_year":        fmt_pct(r["1_year"]),
-                "52w_high":      r["52w_high"],
-                "52w_low":       r["52w_low"],
-            }
-            for r in data["indices"]
-        ],
-        "pulse":            narr.get("pulse", ""),
-        "macro_indicators": data.get("macro", {}),
-        "early_warning":    render_early_warning(data["early_warning"]),
-        "ai_rows": [
-            {
-                "ticker":     r["ticker"],
-                "company":    r["company"],
-                "price":      r["price"],
-                "day_change": fmt_pct(r["day_change"]),
-                "1_week":     fmt_pct(r["1_week"]),
-                "1_month":    fmt_pct(r["1_month"]),
-                "1_year":     fmt_pct(r["1_year"]),
-                "52w_low":    r["52w_low"],
-                "52w_high":   r["52w_high"],
-                "beta":       r["beta"] if r["beta"] is not None else "N/A",
-            }
-            for r in data["ai_rows"]
-        ],
-        "why_paras": narr.get("why_paras", []),
-        "winners":   data["winners"],
-        "losers":    data["losers"],
-        "macro":     narr.get("macro", []),
-        "earnings":  earnings_out,
-        "econ":      [],
-        "opportunity_radar": (
-            "<ul>"
-            + "".join(
-                f"<li><strong>{r.get('theme')}</strong> - {r.get('why')} (e.g. {r.get('example')})</li>"
-                for r in narr.get("opportunity_radar", [])
-            )
-            + f"</ul><p>{narr.get('portfolio_direction','')}</p>"
-        ),
-        "sector_opportunity_radar": sor_html,
-        "risk_heat_map_outlook":    rho_html,
-        "portfolio_allocation":     render_portfolio_allocation(narr.get("portfolio_allocation")),
-    }
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily market report</title>'
+        '<style>@media(max-width:560px){h1{font-size:25px!important}}</style></head>'
+        f'<body style="margin:0;padding:0;background:#ffffff;{FONT}">'
+        f'<table {TBL}><tr><td align="center" style="padding:16px 12px 48px">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;text-align:left;{FONT}">'
+        f'<tr><td>{"".join(parts)}</td></tr></table></td></tr></table></body></html>'
+    )
 
 
-def save_report(html, fe_json, ds):
-    for fn, content in [(f"report_{ds}.html", html), ("latest.html", html)]:
-        with open(os.path.join(REPORTS_DIR, fn), "w", encoding="utf-8") as f:
-            f.write(content)
-    for fn in [f"report_{ds}.json", "latest.json"]:
-        with open(os.path.join(REPORTS_DIR, fn), "w") as f:
-            json.dump(fe_json, f, indent=2, default=str)
-    idx_path = os.path.join(REPORTS_DIR, "index.json")
+# ---- Save and send -------------------------------------------------------------
+def write_json(name, obj, **kw):
+    with open(os.path.join(REPORTS_DIR, name), "w") as f:
+        json.dump(obj, f, **kw)
+
+
+def save_report(html, data):
+    """The dashboard draws report_<date>.json and series.json. frontend/app.js owns the markup."""
+    ds, now = data["session"], datetime.datetime.now(datetime.timezone.utc).isoformat()
+    report  = {"date": ds, "generated": now, **{k: v for k, v in data.items() if k != "series"}}
+    write_json("series.json", data["series"], separators=(",", ":"))
+    for name in (f"report_{ds}", "latest"):
+        write_json(f"{name}.json", report, indent=1)
+        with open(os.path.join(REPORTS_DIR, f"{name}.html"), "w", encoding="utf-8") as f:
+            f.write(html)
     try:
-        with open(idx_path) as f:
+        with open(os.path.join(REPORTS_DIR, "index.json")) as f:
             idx = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         idx = []
-    if not any(r["file"] == f"report_{ds}.html" for r in idx):
-        idx.insert(0, {"date": ds, "file": f"report_{ds}.html", "generated_at": datetime.datetime.now().isoformat()})
-    with open(idx_path, "w") as f:
-        json.dump(idx[:30], f, indent=2)
-    log.info("Saved report + JSON")
+    idx = [{"date": ds, "session": ds, "file": f"report_{ds}.html", "generated_at": now}] + [r for r in idx if r["date"] != ds]
+    write_json("index.json", idx[:30], indent=2)
+    log.info(f"Saved report for {ds}: {len(data['ideas'])} ideas, {len(data['stocks'])} stocks")
 
 
 def generate_pdf(html, ds):
     try:
         from weasyprint import HTML, CSS
         p = os.path.join(REPORTS_DIR, f"report_{ds}.pdf")
-        HTML(string=html).write_pdf(p, stylesheets=[CSS(string="@page{size:A4 landscape;margin:1.2cm}")])
+        HTML(string=html).write_pdf(p, stylesheets=[CSS(string="@page{size:A4;margin:1.2cm}")])
         return p
     except Exception as e:
         log.warning(f"PDF skipped: {e}")
         return None
 
 
-def send_email(html, mkt, pdf=None):
+def send_email(html, session, pdf=None):
     u, pw = os.getenv("GMAIL_ADDRESS"), os.getenv("GMAIL_APP_PASSWORD")
     if not u or not pw:
         raise EnvironmentError("GMAIL creds missing")
-    label = mkt["last_trading_day"]
+    label = datetime.date.fromisoformat(session).strftime("%A, %B %d, %Y")
     msg   = MIMEMultipart("mixed")
     msg["Subject"] = f"Daily Market Report - {label}"
     msg["From"]    = f"{CONFIG['from_name']} <{u}>"
@@ -571,7 +330,7 @@ def send_email(html, mkt, pdf=None):
         from email.mime.application import MIMEApplication
         with open(pdf, "rb") as f:
             att = MIMEApplication(f.read(), _subtype="pdf")
-        att.add_header("Content-Disposition", "attachment", filename=f"MarketReport_{mkt['last_trading_day_iso']}.pdf")
+        att.add_header("Content-Disposition", "attachment", filename=f"MarketReport_{session}.pdf")
         msg.attach(att)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as s:
         s.login(u, pw)
@@ -580,36 +339,20 @@ def send_email(html, mkt, pdf=None):
 
 
 def main():
-    log.info("=" * 60)
-    log.info("Daily Market Report - starting")
-    if datetime.date.today().weekday() == 6 and "--force" not in sys.argv:
-        log.info("Sunday - skipping (use --force)")
-        return
-
-    mkt = get_market_context()
-    log.info(mkt["context"])
-
+    log.info("Daily market report, starting")
     try:
         data = build_report_data()
-        log.info(f"Data built: {len(data['ai_rows'])} watchlist rows")
-
-        fund_cache = {}
-        for s in SPOTLIGHTS:
-            fund_cache[s["symbol"]] = fundamentals_for(s["symbol"])
-            time.sleep(4)
-        log.info(f"Earnings dates fetched for {list(fund_cache.keys())}")
-
-        narr = get_narrative(mkt, data)
-        if not narr:
-            log.warning("Empty narrative - rendering with numbers only")
-
-        html    = render_email(mkt, data, narr, fund_cache)
-        fe_json = build_frontend_json(mkt, data, narr, fund_cache)
-        ds      = mkt["last_trading_day_iso"]
-        save_report(html, fe_json, ds)
-        send_email(html, mkt, generate_pdf(html, ds))
+        narr = get_narrative(data)
+        skip = [t for t, n in (narr.get("ideas") or {}).items() if n.get("skip")]
+        if skip:
+            log.info(f"AI vetoed {skip}, picking replacements")
+            data = build_report_data(skip)
+        add_notes(data, narr)
+        html = render_email(data)
+        save_report(html, data)
+        if "--no-email" not in sys.argv:
+            send_email(html, data["session"], generate_pdf(html, data["session"]))
         log.info("Completed")
-
     except Exception as e:
         log.exception(f"Failed: {e}")
         sys.exit(1)

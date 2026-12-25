@@ -1,8 +1,7 @@
 """
 Static configuration only. No logic, no fetching.
-NOTE: INDICES use ETF proxies (SPY/QQQ) — Twelve Data free tier does not
-support raw index symbols (^GSPC, ^NDX).
-VIX fetched via Twelve Data. 10Y yield via FRED.
+NOTE: INDICES use ETF proxies (SPY/QQQ) because the backup source, the Twelve Data
+free tier, does not support raw index symbols (^GSPC, ^NDX).
 """
 
 import os
@@ -17,12 +16,13 @@ CONFIG = {
         "pranav2vis@gmail.com",
         "khyatibgupta234@gmail.com",
         "bharatdgupta@gmail.com",
-        "mmohnot@gmail.com"
+        "mmohnot@gmail.com",
     ],
     "from_name":    "Daily Market Report",
+    # Tried in this order. Each Gemini model has its own free quota. Claude is the last resort.
+    "gemini_models": ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
     "claude_model": "claude-sonnet-4-6",
-    "max_tokens":   20000,
-    "var_position": 10000,
+    "max_tokens":   8000,
 }
 
 INDICES = {
@@ -32,33 +32,48 @@ INDICES = {
 }
 TNX = "^TNX"
 
-# SPOTLIGHTS: earnings date tracking only — Section 2 removed
-SPOTLIGHTS = [
-    {"symbol": "MU", "name": "Micron Technology"},
-]
+# The stocks you follow. Every report marks each one Keep, Watch or Drop.
+WATCHLIST = {
+    "SPCX":  "SpaceX",
+    "NVDA":  "Nvidia",
+    "MU":    "Micron",
+    "AMD":   "AMD",
+    "AVGO":  "Broadcom",
+    "INTC":  "Intel",
+    "SWKS":  "Skyworks",
+    "GFS":   "GlobalFoundries",
+    "ANET":  "Arista Networks",
+    "GOOGL": "Alphabet",
+    "MSFT":  "Microsoft",
+    "IBM":   "IBM",
+    "C":     "Citigroup",
+    "WQTM":  "Quantum ETF",
+}
 
-WATCHLIST_AI = [
-    {"symbol": "MU",    "name": "Micron Technology"},
-    {"symbol": "SPCX",  "name": "SpaceX"},
-    {"symbol": "NVDA",  "name": "Nvidia"},
-    {"symbol": "AMD",   "name": "AMD"},
-    {"symbol": "AVGO",  "name": "Broadcom"},
-    {"symbol": "GOOGL", "name": "Alphabet"},
-    {"symbol": "IBM",   "name": "IBM"},
-    {"symbol": "MSFT",  "name": "Microsoft"},
-    {"symbol": "INTC",  "name": "Intel"},
-    {"symbol": "C",     "name": "Citigroup"},
-    {"symbol": "QRVO",  "name": "Qorvo"},
-    {"symbol": "ANET",  "name": "Arista Networks"},
-    {"symbol": "WQTM",  "name": "Quantum ETF (WQTM)"},
-    {"symbol": "GFS",   "name": "GlobalFoundries"},
-]
+# Buy ideas come from this list: large, heavily traded US stocks. At most one idea per group.
+UNIVERSE = {
+    "Chips":     "NVDA AVGO AMD MU INTC QCOM TXN AMAT LRCX KLAC ADI MRVL ARM ASML TSM NXPI MCHP MPWR TER ON SWKS GFS",
+    "Software":  "MSFT ORCL CRM ADBE NOW PLTR PANW CRWD FTNT ZS SNPS CDNS INTU IBM ACN DDOG SNOW APP SHOP",
+    "Hardware":  "AAPL ANET CSCO DELL HPE WDC STX SNDK GLW APH CIEN COHR LITE VRT",
+    "Internet":  "GOOGL META AMZN NFLX DIS CMCSA UBER DASH ABNB BKNG MELI TMUS VZ T",
+    "Health":    "LLY JNJ MRK ABBV PFE AMGN GILD VRTX REGN BMY ISRG TMO ABT DHR SYK BSX MDT UNH CVS CI ELV",
+    "Finance":   "JPM BAC WFC C GS MS SCHW BLK AXP V MA COF PGR CB SPGI BX KKR HOOD COIN BRK-B",
+    "Energy":    "XOM CVX COP SLB EOG WMB KMI",
+    "Power":     "GEV ETN PWR CEG VST NRG NEE SO DUK",
+    "Industry":  "CAT DE GE RTX LMT NOC GD BA HON UNP UPS FDX MMM EMR PH TT CMI URI WM AXON RKLB SPCX",
+    "Consumer":  "WMT COST HD LOW TGT TJX NKE SBUX MCD CMG MAR TSLA PG KO PEP PM MO MDLZ CL MNST",
+    "Materials": "LIN SHW FCX NEM NUE",
+}
+SECTOR_OF = {t: s for s, ts in UNIVERSE.items() for t in ts.split()}
 
-STW_POOL = [
-    "SPCX","MSFT","GOOGL","NVDA","AMD","AVGO","IBM",
-    "C","MU","QRVO","ANET",
-    "IONQ","QUBT","RGTI","ARQQ","GFS","QTUM",
-]
+# How an idea is picked. See rank_ideas() in data.py.
+IDEAS = {
+    "show":       5,
+    "next":       5,     # how many more to show as next in line
+    "max_vol":    0.70,  # skip stocks that swing more than 70% a year
+    "near_high":  0.85,  # price at least 85% of its 52-week high
+    "min_upside": 5,     # average analyst target at least 5% above the price
+}
 
 SECTOR_ETFS = {
     "XLK":  "Technology",
@@ -75,13 +90,6 @@ SECTOR_ETFS = {
 }
 
 
-def all_tickers():
-    """Every equity/ETF/index symbol needing price history, deduped.
-    ^VIX via Twelve Data alias. ^TNX via FRED. Macro series fetched separately."""
-    syms  = [s for s in INDICES if not s.startswith("^")]
-    syms += [TNX]
-    syms += ["^VIX"]
-    syms += [s["symbol"] for s in WATCHLIST_AI]
-    syms += list(SECTOR_ETFS)
-    syms += STW_POOL
-    return sorted(set(syms))
+def core_tickers():
+    """What every report needs, whatever the ideas are."""
+    return sorted({*INDICES, TNX, *WATCHLIST, *SECTOR_ETFS})

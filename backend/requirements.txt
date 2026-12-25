@@ -4,6 +4,6 @@ requests>=2.31.0
 weasyprint>=60.0
 pandas
 numpy
-yfinance
+yfinance>=0.2.55
 pandas-market-calendars
 pandas-datareader>=0.10.0
