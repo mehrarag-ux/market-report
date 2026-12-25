@@ -405,12 +405,12 @@ document.addEventListener('keydown', e => {
 $('#sheet').addEventListener('input', e => { const b = e.target.closest('.mine'); if (b) { readOwn(b.dataset.t0, b); Sheet.mine(); } });
 $('#sheet').addEventListener('cancel', e => { e.preventDefault(); Sheet.close(); });
 
-/* Two views. The last one you used opens next time, so a regular lands on the dashboard and a first visit on the story */
+/* Two views. The site always opens at the top of Home. Only an address ending in #dashboard opens the dashboard */
 let place = 0;
 function view(to, start) {
   const dash = to === 'dashboard', was = Dash.on; if (dash === was && !start) return;
   const swap = () => {
-    if (dash && !was) place = scrollY; document.body.dataset.view = dash ? 'dash' : 'home'; localStorage.view = dash ? 'dashboard' : 'home'; $$('#views a').forEach(a => a.toggleAttribute('aria-current', (a.hash === '#dashboard') === dash));
+    if (dash && !was) place = scrollY; document.body.dataset.view = dash ? 'dash' : 'home'; $$('#views a').forEach(a => a.toggleAttribute('aria-current', (a.hash === '#dashboard') === dash));
     if (dash) { scrollTo({ top: 0, behavior: 'instant' }); if (S.date !== S.index[0].date) go(S.index[0].date, true).then(() => Dash.enter()); else Dash.enter(); }
     else { Dash.leave(); if (S.view) { Scroll.jobs.forEach(j => j.size()); scrollTo({ top: start ? 0 : place, behavior: 'instant' }); Scroll.y = scrollY; Scroll.wake(); } }
   };
@@ -425,6 +425,6 @@ addEventListener('hashchange', () => { if (location.hash === '#dashboard') view(
   if (!S.index.length || !S.series) { $('#top').classList.add('short'); $('.date').hidden = true; $('#says').innerHTML = '<div class="say"><h1>No report yet.</h1><p>The first one arrives after the next trading day in New York.</p></div>'; return; }
   await Globe.init(); Scroll.jobs.push(Deck, Words, Lift, Links); Scroll.init();
   const q = new URLSearchParams(location.search).get('report'); await go(S.index.some(r => r.date === q) ? q : S.index[0].date, true);
-  Dash.init(); const h = location.hash, dash = h === '#dashboard' || (!h && !q && localStorage.view === 'dashboard');
-  if (dash && !h) history.replaceState(null, '', '#dashboard'); view(dash ? 'dashboard' : 'home', true); document.body.classList.add('ready'); if (!dash && h.length > 1 && $(h)) $(h).scrollIntoView({ behavior: 'instant' });
+  Dash.init(); const dash = location.hash === '#dashboard';
+  if (!dash) history.replaceState(null, '', location.pathname + location.search); view(dash ? 'dashboard' : 'home', true); document.body.classList.add('ready');
 })();

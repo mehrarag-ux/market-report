@@ -6,7 +6,7 @@ Daily automated stock market report — verified numbers from real APIs, AI-writ
 
 ## What the report shows
 
-The site has two views. A first visit opens **Home**. After that it opens the view you used last.
+The site has two views. The site always opens at the top of **Home**. Bookmark the address ending in `/#dashboard` to open the dashboard directly.
 
 **Dashboard** fits one screen with no scrolling: your money, what to do next, what to buy now and why, who is next in line, your stocks, the market, dates to watch, and a box to ask questions. On a phone it is split into tabs.
 
